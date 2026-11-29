@@ -1,0 +1,10 @@
+{
+  "model_name": "calibrated_word_char_tfidf_lr",
+  "model_version": "2.0.0",
+  "dataset": "GonzaloA/fake_news + curated_fact_claims",
+  "train_samples": 608,
+  "test_samples": 152,
+  "accuracy": 0.9211,
+  "f1_macro": 0.9197,
+  "brier_score": 0.0568
+}
