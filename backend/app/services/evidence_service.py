@@ -161,18 +161,22 @@ def _search_bing_news(query: str, max_items: int = 4) -> List[Dict[str, Any]]:
     return results
 
 
-def _search_web_ddg(query: str, max_items: int = 6) -> List[Dict[str, Any]]:
+def _search_web_ddg(query: str, max_items: int = 6, prefer_encyclopedic: bool = False) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     try:
         from ddgs import DDGS
         items = []
-        for attempt, backend in enumerate(("auto", "yahoo", "wikipedia")):
+        short_q = " ".join(query.split()[:4])
+        candidates = [("yahoo", short_q), ("auto", query)] if prefer_encyclopedic else [("auto", query), ("yahoo", short_q)]
+        for attempt, (backend, q) in enumerate(candidates):
+            if not q:
+                continue
             try:
-                items = list(DDGS().text(query, backend=backend, max_results=max_items))
+                items = list(DDGS(timeout=6).text(q, backend=backend, max_results=max_items))
                 if items:
                     break
             except Exception:
-                if attempt < 2:
+                if attempt < len(candidates) - 1:
                     time.sleep(0.25)
         for item in items:
             href = item.get("href") or ""
@@ -303,7 +307,7 @@ def retrieve_live_evidence(claim_text: str, max_total: int = 12) -> List[Dict[st
     is_scientific = any(k in query_lower for k in SCIENTIFIC_KEYWORDS)
 
     tasks = {
-        "web_general": (lambda: _search_web_ddg(query, max_items=6)),
+        "web_general": (lambda: _search_web_ddg(query, max_items=6, prefer_encyclopedic=is_scientific)),
         "gnews_general": (lambda: _search_google_news(query, 4)),
         "gnews_factcheck": (lambda: _search_google_news(f"{query} fact check", 3)),
         "bing_news": (lambda: _search_bing_news(query, 3)),
@@ -313,13 +317,19 @@ def retrieve_live_evidence(claim_text: str, max_total: int = 12) -> List[Dict[st
         tasks["openalex"] = (lambda: _search_openalex(query, 3))
 
     raw_items: List[Dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
         futures = [pool.submit(fn) for fn in tasks.values()]
-        for fut in as_completed(futures, timeout=16):
-            try:
-                raw_items.extend(fut.result())
-            except Exception:
-                pass
+        try:
+            for fut in as_completed(futures, timeout=14):
+                try:
+                    raw_items.extend(fut.result())
+                except Exception:
+                    pass
+        except TimeoutError:
+            logger.warning("Some evidence providers timed out; continuing with partial results")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     seen_keys = set()
     deduped: List[Dict[str, Any]] = []

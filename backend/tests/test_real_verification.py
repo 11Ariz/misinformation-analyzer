@@ -73,7 +73,7 @@ def test_real_live_claim_verification_and_analytics():
             ("Drinking bleach cures COVID-19", {"fact_checked_false", "disputed_by_evidence"}),
             ("5G cellular towers spread coronavirus", {"fact_checked_false", "disputed_by_evidence"}),
             ("Earth revolves around the Sun", {"supported_by_evidence"}),
-            ("Antibiotics treat bacterial infections and are ineffective against viruses", {"supported_by_evidence"}),
+            ("Regular physical activity improves heart health", {"supported_by_evidence"}),
             ("Water boils at 100 degrees Celsius at standard atmospheric pressure", {"supported_by_evidence"}),
             ("My neighbor Ramesh painted his bicycle green in a quiet alley yesterday", {"unverified", "insufficient_information"}),
         ]

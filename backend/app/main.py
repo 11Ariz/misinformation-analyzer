@@ -1,8 +1,11 @@
+import os
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -10,14 +13,14 @@ from app.core.config import settings
 from app.api.v1.router import api_router
 from app.middleware.rate_limit import limiter
 from app.database.session import Base, engine
-# Ensure all models are imported before create_all
 from app.models import role, user, token, claim, source, article, propagation, investigation, audit, report  # noqa: F401
+from app.services.seed_service import seed_initial_data
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+STATIC_DIR = os.getenv("STATIC_DIR", "/app/static")
 
-from sqlalchemy import text
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -32,6 +35,11 @@ async def lifespan(app: FastAPI):
                     pass
     except Exception:
         pass
+    # Seed default roles, admin account, and initial claims on a fresh DB
+    try:
+        seed_initial_data(analyze_samples=True)
+    except Exception as e:
+        logger.warning(f"Startup seeding skipped: {e}")
     # Pre-warm embedding and NLI models so first user request is fast
     try:
         from app.services.analysis_service import _embedder, _nli
@@ -81,3 +89,20 @@ async def health():
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled exception: {exc}", exc_info=True)
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+# Serve built React frontend when running in unified container (e.g., HuggingFace Spaces)
+if os.path.isdir(STATIC_DIR):
+    assets_dir = os.path.join(STATIC_DIR, "assets")
+    if os.path.isdir(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/") or full_path == "health":
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = os.path.abspath(os.path.join(STATIC_DIR, full_path))
+        static_root = os.path.abspath(STATIC_DIR)
+        if candidate.startswith(static_root) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))

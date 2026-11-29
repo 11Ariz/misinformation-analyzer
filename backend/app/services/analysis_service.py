@@ -24,6 +24,7 @@ from app.models.source import Source
 from app.models.article import Article
 from app.models.propagation import NetworkEdge
 from app.services.evidence_service import retrieve_live_evidence, extract_core_claim
+from app.services.content_extractor import fetch_and_extract_url
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +216,61 @@ def _persist_sources_and_edges(
         ))
 
 
+def _enrich_authoritative_passages(
+    core_claim: str,
+    claim_embedding: List[float],
+    raw_evidence: List[Dict[str, Any]],
+    max_pages: int = 2,
+) -> List[Dict[str, Any]]:
+    """
+    When truncated search snippets are inconclusive, fetch full text from the top
+    high-relevance authoritative URLs and select the most relevant paragraph using
+    semantic embeddings (RAG passage retrieval).
+    """
+    enriched = []
+    fetched = 0
+    for item in raw_evidence:
+        tier = item.get("source_tier", "web")
+        rel = float(item.get("relevance_score", 0.0))
+        url = item.get("url") or ""
+        if (
+            fetched < max_pages
+            and tier in ("fact_checker", "scientific_authority", "established_news")
+            and rel >= 0.52
+            and url.startswith("http")
+            and "news.google.com" not in url
+            and len(item.get("snippet", "")) < 450
+        ):
+            try:
+                page = fetch_and_extract_url(url)
+                body = page.get("text") or ""
+                if len(body) > 120:
+                    sents = re.split(r"(?<=[.!?])\s+", body.replace("\n", " "))
+                    chunks = []
+                    for i in range(0, min(len(sents), 45), 2):
+                        chunk = " ".join(sents[i : i + 3]).strip()
+                        if len(chunk) >= 50:
+                            chunks.append(chunk[:550])
+                    if chunks and claim_embedding:
+                        c_embs = _embedder.embed_batch(chunks)
+                        best_idx = max(
+                            range(len(chunks)),
+                            key=lambda idx: _embedder.cosine_similarity(claim_embedding, c_embs[idx]),
+                        )
+                        best_sim = _embedder.cosine_similarity(claim_embedding, c_embs[best_idx])
+                        if best_sim > rel:
+                            item = {
+                                **item,
+                                "snippet": chunks[best_idx],
+                                "relevance_score": round(float(best_sim), 4),
+                            }
+                fetched += 1
+            except Exception:
+                pass
+        enriched.append(item)
+    return enriched
+
+
 def analyze_claim(db: Session, claim: Claim, skip_live_search: bool = False) -> AnalysisResult:
     text = (claim.claim_text or "").strip()
     core_claim = extract_core_claim(text)
@@ -239,6 +295,9 @@ def analyze_claim(db: Session, claim: Claim, skip_live_search: bool = False) -> 
 
     # 3. Transformer NLI evaluation against retrieved evidence (using clean core claim hypothesis)
     nli_eval = _nli.evaluate_claim_against_evidence(core_claim, raw_evidence)
+    if not skip_live_search and raw_evidence and nli_eval["support_score"] < 0.70 and nli_eval["contradict_score"] < 0.70:
+        enriched_evidence = _enrich_authoritative_passages(core_claim, claim_embedding, raw_evidence, max_pages=2)
+        nli_eval = _nli.evaluate_claim_against_evidence(core_claim, enriched_evidence)
     scored_evidence = nli_eval["scored_evidence"]
 
     # 4. Calibrated statistical ML classifier probability

@@ -134,7 +134,7 @@ async def login(payload: LoginRequest, response: Response, request: Request, db:
         return {"requires_mfa": True, "user_id": str(user.user_id), "token_type": "mfa_pending"}
 
     log_action(db, "login_success", user_id=user.user_id, ip_address=ip)
-    return _issue_tokens(user, response, db)
+    return _issue_tokens(user, response, request, db)
 
 
 @router.post("/mfa/setup")
@@ -161,7 +161,7 @@ async def verify_mfa(payload: MFAVerifyRequest, response: Response, request: Req
         raise HTTPException(status_code=401, detail="Invalid MFA code")
     user.mfa_enabled = True
     db.commit()
-    return _issue_tokens(user, response, db)
+    return _issue_tokens(user, response, request, db)
 
 
 @router.post("/refresh")
@@ -185,7 +185,7 @@ async def refresh_token(request: Request, response: Response, db: Session = Depe
     user = db.query(User).filter(User.user_id == session.user_id).first()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
-    return _issue_tokens(user, response, db, family_id=session.family_id)
+    return _issue_tokens(user, response, request, db, family_id=session.family_id)
 
 
 @router.post("/logout")
@@ -250,7 +250,7 @@ async def get_me(current_user: User = Depends(get_current_active_user)):
     )
 
 
-def _issue_tokens(user: User, response: Response, db: Session, family_id=None):
+def _issue_tokens(user: User, response: Response, request: Request, db: Session, family_id=None):
     access_token = create_access_token({"sub": str(user.user_id), "role": user.role.role_name})
     raw_refresh = generate_refresh_token()
     refresh_hash = hash_refresh_token(raw_refresh)
@@ -262,11 +262,12 @@ def _issue_tokens(user: User, response: Response, db: Session, family_id=None):
     )
     db.add(session)
     db.commit()
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     response.set_cookie(
         key="refresh_token",
         value=raw_refresh,
         httponly=True,
-        secure=settings.APP_ENV == "production",
+        secure=is_https,
         samesite="lax",
         path="/api/v1/auth",
         max_age=60 * 60 * 24 * settings.REFRESH_TOKEN_EXPIRE_DAYS,
