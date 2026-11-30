@@ -68,6 +68,27 @@ def _extract_keywords(text: str) -> List[str]:
     return _text_proc.extract_keywords(text, top_k=8)
 
 
+def _pure_python_misinfo_prior(text: str) -> float:
+    """Lightweight linguistic misinformation cue scorer when sklearn is absent (Vercel)."""
+    tl = text.lower()
+    red_flags = [
+        "bleach", "hoax", "fake", "miracle", "cures all", "microchip", "5g",
+        "chemtrails", "flat earth", "staged", "secret documents", "shocking leak",
+        "doctors hide", "melts fat", "100% effective overnight", "drinking hot water",
+    ]
+    green_flags = [
+        "who study", "peer-reviewed", "clinical trial", "reuters", "associated press",
+        "central bank", "reserve bank", "satellite", "physical activity", "heart health",
+    ]
+    r_hits = sum(1 for w in red_flags if w in tl)
+    g_hits = sum(1 for w in green_flags if w in tl)
+    if r_hits > g_hits:
+        return round(min(0.95, 0.65 + 0.12 * r_hits), 4)
+    if g_hits > r_hits:
+        return round(max(0.08, 0.30 - 0.10 * g_hits), 4)
+    return 0.45
+
+
 def _simple_classify(text: str) -> Dict[str, Any]:
     text_lower = text.lower()
     if any(w in text_lower for w in ["false", "fake", "wrong", "debunked", "hoax", "misinformation"]):
@@ -302,11 +323,12 @@ def analyze_claim(db: Session, claim: Claim, skip_live_search: bool = False) -> 
         nli_eval = _nli.evaluate_claim_against_evidence(core_claim, enriched_evidence)
     scored_evidence = nli_eval["scored_evidence"]
 
-    # 4. Calibrated statistical ML classifier probability
+    # 4. Calibrated statistical ML classifier probability (with pure-Python prior fallback)
     clf = _get_trained_classifier()
-    p_misinfo_ml: Optional[float] = None
     if clf is not None:
-        p_misinfo_ml = round(float(clf.predict_proba([text])[0][1]), 4)
+        p_misinfo_ml: Optional[float] = round(float(clf.predict_proba([text])[0][1]), 4)
+    else:
+        p_misinfo_ml = _pure_python_misinfo_prior(text)
 
     # 5. Evidence-first verdict fusion
     sup = nli_eval["support_score"]

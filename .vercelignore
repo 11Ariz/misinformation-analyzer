@@ -1,0 +1,13 @@
+backend/.venv
+backend/*.db
+backend/*.sqlite
+frontend/node_modules
+frontend/dist
+.git
+.pytest_cache
+graphify-out
+ml-engine/models/claim_classifier.pkl
+docker
+*.log
+.env
+backend/.env

@@ -1,9 +1,11 @@
 """
 Semantic embedding generation using Sentence Transformers (all-MiniLM-L6-v2),
-with a fast scikit-learn TF-IDF fallback for 512MB free-tier cloud environments.
+with scikit-learn TF-IDF and pure-Python BM25/cosine fallbacks for Vercel/Render.
 """
+import re
+import math
 import logging
-import numpy as np
+from collections import Counter
 from typing import List
 
 logger = logging.getLogger(__name__)
@@ -21,7 +23,7 @@ def get_model():
             logger.info("Loading sentence-transformers model: all-MiniLM-L6-v2")
             _model = SentenceTransformer("all-MiniLM-L6-v2")
         except Exception as e:
-            logger.info(f"SentenceTransformer not installed, using lightweight TF-IDF similarity: {e}")
+            logger.info(f"SentenceTransformer not installed, using lightweight similarity: {e}")
             _unavailable = True
             return None
     return _model
@@ -46,18 +48,49 @@ def embed_batch(texts: List[str]) -> List[List[float]]:
 def cosine_similarity(a: List[float], b: List[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
-    a_arr = np.array(a, dtype=float)
-    b_arr = np.array(b, dtype=float)
-    denom = float(np.linalg.norm(a_arr) * np.linalg.norm(b_arr))
-    if denom == 0.0:
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
-    return float(np.dot(a_arr, b_arr) / denom)
+    return float(dot / (norm_a * norm_b))
+
+
+def _pure_python_tfidf_sim(query: str, documents: List[str]) -> List[float]:
+    """Zero-dependency pure-Python IDF-weighted cosine similarity for Vercel (<250MB)."""
+    stops = {"the", "a", "an", "and", "or", "is", "are", "was", "were", "in", "on", "at", "to", "for", "of", "with"}
+
+    def tok(txt: str) -> List[str]:
+        return [w for w in re.findall(r"\b[a-z0-9]{2,}\b", txt.lower()) if w not in stops]
+
+    all_docs = [tok(query)] + [tok(d) for d in documents]
+    n_docs = len(all_docs)
+    df: Counter = Counter()
+    for d in all_docs:
+        df.update(set(d))
+
+    def vec(tokens: List[str]) -> dict:
+        tf = Counter(tokens)
+        return {w: (1.0 + math.log(cnt)) * (math.log((n_docs + 1) / (df[w] + 1)) + 1.0) for w, cnt in tf.items()}
+
+    q_vec = vec(all_docs[0])
+    q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
+    scores: List[float] = []
+    for d_toks in all_docs[1:]:
+        d_vec = vec(d_toks)
+        d_norm = math.sqrt(sum(v * v for v in d_vec.values()))
+        if q_norm == 0.0 or d_norm == 0.0:
+            scores.append(0.0)
+            continue
+        dot = sum(q_vec[w] * d_vec[w] for w in q_vec if w in d_vec)
+        scores.append(round(min(1.0, (dot / (q_norm * d_norm)) * 1.85), 4))
+    return scores
 
 
 def rank_texts_similarity(query: str, documents: List[str]) -> List[float]:
     """
     Compute similarity scores between query and each document.
-    Uses all-MiniLM-L6-v2 when available, or TF-IDF (word + char_wb) in Cloud-Lite mode.
+    Uses all-MiniLM-L6-v2 -> sklearn TF-IDF -> pure-Python TF-IDF seamlessly.
     """
     if not documents:
         return []
@@ -66,7 +99,6 @@ def rank_texts_similarity(query: str, documents: List[str]) -> List[float]:
         doc_embs = embed_batch(documents)
         return [round(cosine_similarity(q_emb, d_emb), 4) for d_emb in doc_embs]
 
-    # Lightweight TF-IDF cosine fallback (< 10 MB RAM)
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity as sk_cos
@@ -74,7 +106,6 @@ def rank_texts_similarity(query: str, documents: List[str]) -> List[float]:
         vec = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, stop_words="english")
         mat = vec.fit_transform([query] + documents)
         sims = sk_cos(mat[0:1], mat[1:])[0]
-        # Scale sparse TF-IDF similarity into the dense 0..1 relevance range
         return [round(min(1.0, float(s) * 2.2), 4) for s in sims]
     except Exception:
-        return [0.0 for _ in documents]
+        return _pure_python_tfidf_sim(query, documents)

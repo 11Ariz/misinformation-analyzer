@@ -1,3 +1,4 @@
+import os
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Form
@@ -77,7 +78,10 @@ async def submit_claim(
     db.commit()
     db.refresh(claim)
     log_action(db, "claim_submitted", user_id=current_user.user_id, resource_type="claim", resource_id=claim.claim_id)
-    background_tasks.add_task(_run_analysis_bg, claim.claim_id, db.get_bind())
+    if os.getenv("VERCEL"):
+        analyze_claim(db, claim)
+    else:
+        background_tasks.add_task(_run_analysis_bg, claim.claim_id, db.get_bind())
     return {
         "claim_id": str(claim.claim_id),
         "extracted_title": extracted_title,
@@ -108,7 +112,10 @@ async def upload_claim_document(
     db.commit()
     db.refresh(claim)
     log_action(db, "claim_document_uploaded", user_id=current_user.user_id, resource_type="claim", resource_id=claim.claim_id)
-    background_tasks.add_task(_run_analysis_bg, claim.claim_id, db.get_bind())
+    if os.getenv("VERCEL"):
+        analyze_claim(db, claim)
+    else:
+        background_tasks.add_task(_run_analysis_bg, claim.claim_id, db.get_bind())
     return {"claim_id": str(claim.claim_id), "message": "Document processed. Live verification started."}
 
 

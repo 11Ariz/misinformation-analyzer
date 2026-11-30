@@ -1,5 +1,12 @@
+import os
 from pydantic_settings import BaseSettings
 from typing import List
+
+
+def _default_db_url() -> str:
+    if os.getenv("VERCEL"):
+        return "sqlite:////tmp/misinfo.db"
+    return "sqlite:///./misinfo_dev.db"
 
 
 class Settings(BaseSettings):
@@ -7,10 +14,10 @@ class Settings(BaseSettings):
     APP_NAME: str = "MisInfo Analyzer"
     SECRET_KEY: str = "dev-secret-key-change-in-production"
 
-    DATABASE_URL: str = "sqlite:///./misinfo_dev.db"
+    DATABASE_URL: str = _default_db_url()
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    JWT_SECRET_KEY: str = "dev-jwt-secret-change-in-production"
+    JWT_SECRET_KEY: str = "dev-jwt-secret-key-change-in-production"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7

@@ -1,25 +1,25 @@
 """
 Anomaly detection for claim propagation activity.
-Detects unusual spikes using Z-score, Isolation Forest, and Moving Average.
+Uses pure Python statistics + optional scikit-learn Isolation Forest (no hard numpy dependency).
 """
-import numpy as np
+import math
 from typing import List, Dict, Any, Tuple
 
 
 def z_score_detection(values: List[float], threshold: float = 2.5) -> List[Tuple[int, float]]:
     if len(values) < 3:
         return []
-    arr = np.array(values, dtype=float)
-    mean = np.mean(arr)
-    std = np.std(arr)
-    if std == 0:
+    mean = sum(values) / len(values)
+    variance = sum((x - mean) ** 2 for x in values) / len(values)
+    std = math.sqrt(variance)
+    if std == 0.0:
         return []
-    z_scores = np.abs((arr - mean) / std)
-    return [(i, float(z_scores[i])) for i in range(len(values)) if z_scores[i] > threshold]
+    return [(i, abs(values[i] - mean) / std) for i in range(len(values)) if abs(values[i] - mean) / std > threshold]
 
 
 def isolation_forest_detection(values: List[float], contamination: float = 0.1) -> List[int]:
     try:
+        import numpy as np
         from sklearn.ensemble import IsolationForest
         if len(values) < 10:
             return []
@@ -27,7 +27,7 @@ def isolation_forest_detection(values: List[float], contamination: float = 0.1) 
         clf = IsolationForest(contamination=contamination, random_state=42)
         predictions = clf.fit_predict(arr)
         return [i for i, p in enumerate(predictions) if p == -1]
-    except ImportError:
+    except Exception:
         return [i for i, _ in z_score_detection(values)]
 
 
@@ -36,7 +36,7 @@ def moving_average_spike(values: List[float], window: int = 7, multiplier: float
         return []
     anomalies = []
     for i in range(window, len(values)):
-        avg = np.mean(values[i - window : i])
+        avg = sum(values[i - window : i]) / window
         if avg > 0 and values[i] > avg * multiplier:
             anomalies.append(i)
     return anomalies

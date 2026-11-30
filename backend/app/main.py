@@ -20,12 +20,14 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = os.getenv("STATIC_DIR", "/app/static")
+_db_initialized = False
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+def ensure_db_initialized():
+    global _db_initialized
+    if _db_initialized:
+        return
     Base.metadata.create_all(bind=engine)
-    # Safely add new analysis columns to existing dev SQLite DB if upgrading
     try:
         with engine.begin() as conn:
             for col in ("embedding", "evidence_items", "signal_breakdown"):
@@ -35,18 +37,23 @@ async def lifespan(app: FastAPI):
                     pass
     except Exception:
         pass
-    # Seed default roles, admin account, and initial claims on a fresh DB
     try:
         seed_initial_data(analyze_samples=True)
     except Exception as e:
         logger.warning(f"Startup seeding skipped: {e}")
-    # Pre-warm embedding and NLI models so first user request is fast
-    try:
-        from app.services.analysis_service import _embedder, _nli
-        _embedder.get_model()
-        _nli._load_nli()
-    except Exception as e:
-        logger.warning(f"Model warmup skipped: {e}")
+    _db_initialized = True
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    ensure_db_initialized()
+    if not os.getenv("VERCEL"):
+        try:
+            from app.services.analysis_service import _embedder, _nli
+            _embedder.get_model()
+            _nli._load_nli()
+        except Exception as e:
+            logger.warning(f"Model warmup skipped: {e}")
     yield
 
 
@@ -64,9 +71,13 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 allowed_origins = list(dict.fromkeys([
-    settings.FRONTEND_ORIGIN,
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
+    o for o in [
+        settings.FRONTEND_ORIGIN,
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        f"https://{os.getenv('VERCEL_URL')}" if os.getenv("VERCEL_URL") else None,
+        os.getenv("RENDER_EXTERNAL_URL"),
+    ] if o
 ]))
 
 app.add_middleware(
@@ -76,6 +87,15 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
 )
+
+
+@app.middleware("http")
+async def serverless_db_init_middleware(request: Request, call_next):
+    # Ensure schema & seed exist even if serverless adapter skips ASGI lifespan
+    if not _db_initialized:
+        ensure_db_initialized()
+    return await call_next(request)
+
 
 app.include_router(api_router, prefix="/api/v1")
 
@@ -91,8 +111,8 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
-# Serve built React frontend when running in unified container (e.g., HuggingFace Spaces)
-if os.path.isdir(STATIC_DIR):
+# Serve built React frontend when running in unified container (Docker/Render/HF)
+if os.path.isdir(STATIC_DIR) and not os.getenv("VERCEL"):
     assets_dir = os.path.join(STATIC_DIR, "assets")
     if os.path.isdir(assets_dir):
         app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")

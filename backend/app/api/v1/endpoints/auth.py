@@ -51,8 +51,8 @@ async def register(payload: RegisterRequest, request: Request, db: Session = Dep
         role_id=general_role.role_id,
         organization=payload.organization,
         designation=payload.designation,
-        # Auto-verify in development if SMTP is not configured
-        is_verified=(settings.APP_ENV == "development" and not settings.SMTP_USERNAME),
+        # Auto-verify when SMTP is not configured
+        is_verified=(not settings.SMTP_USERNAME),
     )
     db.add(user)
     db.commit()

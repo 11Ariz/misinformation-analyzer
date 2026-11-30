@@ -2,10 +2,14 @@ import uuid
 import os
 import importlib.util
 from typing import Dict, Any, List
-import networkx as nx
 from sqlalchemy.orm import Session
 from app.models.propagation import PropagationEvent, NetworkEdge
 from app.models.claim import Claim
+
+try:
+    import networkx as nx
+except ImportError:
+    nx = None
 
 ML_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../ml-engine"))
 _spec = importlib.util.spec_from_file_location("ml_graph", os.path.join(ML_ROOT, "graph_analytics/graph_builder.py"))
@@ -71,7 +75,6 @@ def get_graph_data(db: Session, claim_id: str) -> Dict[str, Any]:
         edges = []
 
     if not edges:
-        # Build lightweight graph from existing claims if edges are empty
         claims = db.query(Claim).limit(10).all()
         if not claims:
             return {"nodes": [], "edges": [], "is_simulated": False}
@@ -80,7 +83,6 @@ def get_graph_data(db: Session, claim_id: str) -> Dict[str, Any]:
 
     nodes_map: Dict[str, Dict[str, Any]] = {}
     edge_list: List[Dict[str, Any]] = []
-    G = nx.DiGraph()
 
     for e in edges:
         for nid in (e.source_node, e.target_node):
@@ -96,11 +98,14 @@ def get_graph_data(db: Session, claim_id: str) -> Dict[str, Any]:
             "type": e.relationship_type or "references",
             "weight": e.weight or 1.0,
         })
-        G.add_edge(e.source_node, e.target_node, weight=e.weight or 1.0)
 
-    communities = _graph_builder.detect_communities(G)
-    for nid, nobj in nodes_map.items():
-        nobj["community"] = communities.get(nid, 0)
+    if nx is not None:
+        G = nx.DiGraph()
+        for ed in edge_list:
+            G.add_edge(ed["source"], ed["target"], weight=ed["weight"])
+        communities = _graph_builder.detect_communities(G)
+        for nid, nobj in nodes_map.items():
+            nobj["community"] = communities.get(nid, 0)
 
     return {"nodes": list(nodes_map.values()), "edges": edge_list, "is_simulated": False}
 
@@ -125,10 +130,16 @@ def get_graph_metrics(db: Session, claim_id: str) -> Dict[str, Any]:
             "is_simulated": False,
         }
 
-    G = nx.DiGraph()
-    for e in edges:
-        G.add_edge(e.source_node, e.target_node, weight=e.weight or 1.0)
-    metrics = _graph_builder.compute_centrality_metrics(G)
+    if nx is not None:
+        G = nx.DiGraph()
+        for e in edges:
+            G.add_edge(e.source_node, e.target_node, weight=e.weight or 1.0)
+        metrics = _graph_builder.compute_centrality_metrics(G)
+    else:
+        node_ids = list({n for e in edges for n in (e.source_node, e.target_node)})
+        edge_dicts = [{"source": e.source_node, "target": e.target_node} for e in edges]
+        metrics = _graph_builder.compute_pure_graph_metrics(node_ids, edge_dicts)
+
     return {
         "node_count": metrics.get("node_count", 0),
         "edge_count": metrics.get("edge_count", 0),
