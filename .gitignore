@@ -75,3 +75,5 @@ ml-engine/models/checkpoints/
 *.pem
 *.key
 secrets/
+
+.vercel
