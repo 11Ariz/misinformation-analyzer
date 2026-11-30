@@ -1,9 +1,13 @@
 """
 Real-world 3-class Natural Language Inference (NLI) claim-evidence verifier.
-Uses cross-encoder/nli-deberta-v3-small (contradiction / entailment / neutral)
-with tier-aware relevance gating to prevent entity-mismatch false contradictions.
+Supports 3 backends automatically:
+1. Local Transformer NLI: cross-encoder/nli-deberta-v3-small (when PyTorch is installed)
+2. Cloud API NLI: Gemini or Groq API (0 MB local RAM, when GEMINI_API_KEY or GROQ_API_KEY is set)
+3. Lightweight Polarity + Lexical Overlap NLI (for 512MB free-tier cloud without PyTorch/keys)
 """
+import os
 import re
+import json
 import logging
 from typing import List, Dict, Any
 
@@ -32,6 +36,11 @@ CONFIRM_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+NEGATION_WORDS = re.compile(
+    r"\b(not|no|never|ineffective|cannot|can't|don't|doesn't|won't|neither|unable|fails|false|fake|myth|hoax|debunked|denied)\b",
+    re.IGNORECASE,
+)
+
 
 def _load_nli():
     global _tokenizer, _model, _nli_unavailable
@@ -47,15 +56,101 @@ def _load_nli():
         _model.eval()
         return _tokenizer, _model
     except Exception as e:
-        logger.warning(f"NLI model could not be loaded: {e}")
+        logger.info(f"Local NLI model unavailable, using Cloud/Lite verifier: {e}")
         _nli_unavailable = True
         return None, None
 
 
-def score_evidence_pair(premise: str, hypothesis: str) -> Dict[str, Any]:
+def _cloud_api_nli(premise: str, hypothesis: str) -> Dict[str, Any] | None:
+    """Optional zero-RAM cloud NLI via Gemini or Groq free APIs if key is configured."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not gemini_key and not groq_key:
+        return None
+
+    import httpx
+    prompt = (
+        f"Evaluate whether the Evidence entails, contradicts, or is neutral to the Claim.\n"
+        f"Evidence: {premise[:900]}\n"
+        f"Claim: {hypothesis[:350]}\n"
+        f'Respond ONLY with JSON: {{"label": "entailment"|"contradiction"|"neutral", "confidence": 0.0-1.0}}'
+    )
+    try:
+        if gemini_key:
+            r = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
+                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.0}},
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                m = re.search(r"\{.*\}", txt, re.DOTALL)
+                if m:
+                    data = json.loads(m.group(0))
+                    lbl = data.get("label", "neutral")
+                    conf = float(data.get("confidence", 0.7))
+                    return {
+                        "entailment": conf if lbl == "entailment" else 0.05,
+                        "contradiction": conf if lbl == "contradiction" else 0.05,
+                        "neutral": conf if lbl == "neutral" else 0.1,
+                        "label": lbl,
+                        "available": True,
+                    }
+        elif groq_key:
+            r = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                json={"model": "llama-3.1-8b-instant", "messages": [{"role": "user", "content": prompt}], "temperature": 0.0},
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                txt = r.json()["choices"][0]["message"]["content"]
+                m = re.search(r"\{.*\}", txt, re.DOTALL)
+                if m:
+                    data = json.loads(m.group(0))
+                    lbl = data.get("label", "neutral")
+                    conf = float(data.get("confidence", 0.7))
+                    return {
+                        "entailment": conf if lbl == "entailment" else 0.05,
+                        "contradiction": conf if lbl == "contradiction" else 0.05,
+                        "neutral": conf if lbl == "neutral" else 0.1,
+                        "label": lbl,
+                        "available": True,
+                    }
+    except Exception:
+        pass
+    return None
+
+
+def _lexical_nli_fallback(premise: str, hypothesis: str, overlap: float, tier: str) -> Dict[str, Any]:
+    """
+    Lightweight zero-dependency stance fallback for 512MB RAM deployments without PyTorch.
+    Combines proposition overlap, negation polarity alignment, and authoritative source cues.
+    """
+    claim_neg = bool(NEGATION_WORDS.search(hypothesis))
+    prem_neg = bool(NEGATION_WORDS.search(premise))
+
+    if DEBUNK_PATTERNS.search(premise) and not claim_neg:
+        return {"entailment": 0.05, "neutral": 0.10, "contradiction": 0.85, "label": "contradiction", "available": True}
+    if CONFIRM_PATTERNS.search(premise) and overlap >= 0.40:
+        return {"entailment": 0.82, "neutral": 0.13, "contradiction": 0.05, "label": "entailment", "available": True}
+
+    if tier in ("fact_checker", "scientific_authority", "established_news") and overlap >= 0.45:
+        if not claim_neg and prem_neg:
+            return {"entailment": 0.10, "neutral": 0.25, "contradiction": 0.65, "label": "contradiction", "available": True}
+        if claim_neg == prem_neg and overlap >= 0.55:
+            return {"entailment": 0.72, "neutral": 0.20, "contradiction": 0.08, "label": "entailment", "available": True}
+
+    return {"entailment": 0.20, "neutral": 0.65, "contradiction": 0.15, "label": "neutral", "available": False}
+
+
+def score_evidence_pair(premise: str, hypothesis: str, overlap: float = 0.0, tier: str = "web") -> Dict[str, Any]:
     tokenizer, model = _load_nli()
     if tokenizer is None or model is None:
-        return {"entailment": 0.33, "neutral": 0.34, "contradiction": 0.33, "label": "neutral", "available": False}
+        api_res = _cloud_api_nli(premise, hypothesis)
+        if api_res is not None:
+            return api_res
+        return _lexical_nli_fallback(premise, hypothesis, overlap=overlap, tier=tier)
 
     import torch
     inputs = tokenizer(
@@ -126,26 +221,24 @@ def evaluate_claim_against_evidence(claim_text: str, evidence_items: List[Dict[s
         combined = f"{title}. {snippet}".strip()
         overlap = _content_word_overlap(claim_text, combined)
 
-        # Strict gating: unverified web hits need both high semantic similarity & lexical overlap
         if tier == "web":
-            if relevance < 0.48 or overlap < 0.45:
+            if relevance < 0.45 or overlap < 0.45:
                 continue
         else:
-            if relevance < 0.34 or overlap < 0.20:
+            if relevance < 0.30 or overlap < 0.20:
                 continue
 
         relevant_count += 1
         weight = tier_weights.get(tier, 0.75) * (relevance ** 1.3 + 0.3)
 
-        nli = score_evidence_pair(combined, claim_text)
+        nli = score_evidence_pair(combined, claim_text, overlap=overlap, tier=tier)
         has_debunk_cue = (
             not claim_has_negation
             and bool(DEBUNK_PATTERNS.search(combined))
-            and (relevance >= 0.44 or nli["contradiction"] >= 0.25)
+            and (relevance >= 0.40 or nli["contradiction"] >= 0.25)
         )
-        has_confirm_cue = bool(CONFIRM_PATTERNS.search(combined)) and (relevance >= 0.44 or nli["entailment"] >= 0.30)
+        has_confirm_cue = bool(CONFIRM_PATTERNS.search(combined)) and (relevance >= 0.40 or nli["entailment"] >= 0.30)
 
-        # Unverified web results cannot mark a claim contradicting via NLI alone (prevents comedy/blog entity mismatch)
         allow_nli_contradiction = tier in ("fact_checker", "scientific_authority", "established_news") or has_debunk_cue
 
         if has_debunk_cue or (allow_nli_contradiction and nli["contradiction"] > nli["entailment"] + 0.18 and nli["contradiction"] > 0.55):

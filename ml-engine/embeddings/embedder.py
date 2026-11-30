@@ -1,6 +1,6 @@
 """
-Semantic embedding generation using Sentence Transformers (all-MiniLM-L6-v2).
-Used for semantic similarity search (FR-06) and evidence relevance ranking.
+Semantic embedding generation using Sentence Transformers (all-MiniLM-L6-v2),
+with a fast scikit-learn TF-IDF fallback for 512MB free-tier cloud environments.
 """
 import logging
 import numpy as np
@@ -21,7 +21,7 @@ def get_model():
             logger.info("Loading sentence-transformers model: all-MiniLM-L6-v2")
             _model = SentenceTransformer("all-MiniLM-L6-v2")
         except Exception as e:
-            logger.warning(f"SentenceTransformer unavailable, using lexical fallback: {e}")
+            logger.info(f"SentenceTransformer not installed, using lightweight TF-IDF similarity: {e}")
             _unavailable = True
             return None
     return _model
@@ -52,3 +52,29 @@ def cosine_similarity(a: List[float], b: List[float]) -> float:
     if denom == 0.0:
         return 0.0
     return float(np.dot(a_arr, b_arr) / denom)
+
+
+def rank_texts_similarity(query: str, documents: List[str]) -> List[float]:
+    """
+    Compute similarity scores between query and each document.
+    Uses all-MiniLM-L6-v2 when available, or TF-IDF (word + char_wb) in Cloud-Lite mode.
+    """
+    if not documents:
+        return []
+    q_emb = embed_text(query)
+    if q_emb:
+        doc_embs = embed_batch(documents)
+        return [round(cosine_similarity(q_emb, d_emb), 4) for d_emb in doc_embs]
+
+    # Lightweight TF-IDF cosine fallback (< 10 MB RAM)
+    try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.metrics.pairwise import cosine_similarity as sk_cos
+
+        vec = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, stop_words="english")
+        mat = vec.fit_transform([query] + documents)
+        sims = sk_cos(mat[0:1], mat[1:])[0]
+        # Scale sparse TF-IDF similarity into the dense 0..1 relevance range
+        return [round(min(1.0, float(s) * 2.2), 4) for s in sims]
+    except Exception:
+        return [0.0 for _ in documents]

@@ -251,13 +251,14 @@ def _enrich_authoritative_passages(
                         chunk = " ".join(sents[i : i + 3]).strip()
                         if len(chunk) >= 50:
                             chunks.append(chunk[:550])
-                    if chunks and claim_embedding:
-                        c_embs = _embedder.embed_batch(chunks)
-                        best_idx = max(
-                            range(len(chunks)),
-                            key=lambda idx: _embedder.cosine_similarity(claim_embedding, c_embs[idx]),
-                        )
-                        best_sim = _embedder.cosine_similarity(claim_embedding, c_embs[best_idx])
+                    if chunks:
+                        if claim_embedding:
+                            c_embs = _embedder.embed_batch(chunks)
+                            sims = [_embedder.cosine_similarity(claim_embedding, ce) for ce in c_embs]
+                        else:
+                            sims = _embedder.rank_texts_similarity(core_claim, chunks)
+                        best_idx = max(range(len(chunks)), key=lambda idx: sims[idx])
+                        best_sim = sims[best_idx]
                         if best_sim > rel:
                             item = {
                                 **item,
@@ -283,15 +284,16 @@ def analyze_claim(db: Session, claim: Claim, skip_live_search: bool = False) -> 
 
     # 2. Retrieve & score real-world live evidence (unless skipped in offline unit test)
     raw_evidence = [] if skip_live_search else retrieve_live_evidence(core_claim, max_total=12)
-    if raw_evidence and claim_embedding:
+    if raw_evidence:
         ev_texts = [f"{e.get('title', '')}. {e.get('snippet', '')}" for e in raw_evidence]
-        ev_embs = _embedder.embed_batch(ev_texts)
-        for ev, emb in zip(raw_evidence, ev_embs):
-            ev["relevance_score"] = round(_embedder.cosine_similarity(claim_embedding, emb), 4)
+        if claim_embedding:
+            ev_embs = _embedder.embed_batch(ev_texts)
+            sims = [round(_embedder.cosine_similarity(claim_embedding, emb), 4) for emb in ev_embs]
+        else:
+            sims = _embedder.rank_texts_similarity(core_claim, ev_texts)
+        for ev, sim in zip(raw_evidence, sims):
+            ev["relevance_score"] = sim
         raw_evidence.sort(key=lambda x: x.get("relevance_score", 0.0), reverse=True)
-    else:
-        for ev in raw_evidence:
-            ev["relevance_score"] = _cosine_bow_similarity(core_claim, f"{ev.get('title', '')} {ev.get('snippet', '')}")
 
     # 3. Transformer NLI evaluation against retrieved evidence (using clean core claim hypothesis)
     nli_eval = _nli.evaluate_claim_against_evidence(core_claim, raw_evidence)
