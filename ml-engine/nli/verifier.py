@@ -41,6 +41,22 @@ NEGATION_WORDS = re.compile(
     re.IGNORECASE,
 )
 
+ALIVE_CLAIM_RE = re.compile(r"\b(is\s+alive|still\s+alive|alive\s+today|not\s+dead|living)\b", re.IGNORECASE)
+DEATH_EVIDENCE_RE = re.compile(
+    r"\b(died|dies|dead|has\s+died|passed\s+away|dead\s+at\s+\d+|dies\s+at\s+\d+|dies\s+aged\s+\d+)\b|"
+    r"\b\d{4}\s*[–—-]\s*(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s*\d{4}\b",
+    re.IGNORECASE,
+)
+
+
+def _has_alive_death_conflict(claim_text: str, evidence_text: str) -> bool:
+    """Detect direct factual contradiction when a claim asserts someone is alive but evidence reports their death."""
+    if not ALIVE_CLAIM_RE.search(claim_text):
+        return False
+    if re.search(r"\b(death\s+hoax|fake\s+death|not\s+dead|still\s+alive|rumor)\b", evidence_text, re.IGNORECASE):
+        return False
+    return bool(DEATH_EVIDENCE_RE.search(evidence_text))
+
 
 def _load_nli():
     global _tokenizer, _model, _nli_unavailable
@@ -231,7 +247,9 @@ def score_evidence_pair(premise: str, hypothesis: str, overlap: float = 0.0, tie
 
 
 _SYNONYM_GROUPS = {
-    "died": "die", "dies": "die", "dead": "die", "death": "die", "passed": "die", "passing": "die", "obituary": "die",
+    "died": "life_status", "dies": "life_status", "dead": "life_status", "death": "life_status",
+    "passed": "life_status", "passing": "life_status", "obituary": "life_status",
+    "alive": "life_status", "living": "life_status",
     "cured": "cure", "cures": "cure", "curing": "cure", "heals": "cure", "treats": "cure",
     "caused": "cause", "causes": "cause", "causing": "cause",
     "won": "win", "wins": "win", "winning": "win", "victory": "win",
@@ -299,12 +317,19 @@ def evaluate_claim_against_evidence(claim_text: str, evidence_items: List[Dict[s
         weight = tier_weights.get(tier, 0.75) * (relevance ** 1.3 + 0.3)
 
         nli = score_evidence_pair(combined, claim_text, overlap=overlap, tier=tier)
+        alive_death_conflict = _has_alive_death_conflict(claim_text, combined)
+        if alive_death_conflict:
+            nli = {"entailment": 0.04, "neutral": 0.08, "contradiction": 0.88, "label": "contradiction", "available": True}
         has_debunk_cue = (
             not claim_has_negation
-            and bool(DEBUNK_PATTERNS.search(combined))
-            and (relevance >= 0.40 or nli["contradiction"] >= 0.25)
+            and (bool(DEBUNK_PATTERNS.search(combined)) or alive_death_conflict)
+            and (relevance >= 0.40 or nli["contradiction"] >= 0.25 or alive_death_conflict)
         )
-        has_confirm_cue = bool(CONFIRM_PATTERNS.search(combined)) and (relevance >= 0.40 or nli["entailment"] >= 0.30)
+        has_confirm_cue = (
+            not alive_death_conflict
+            and bool(CONFIRM_PATTERNS.search(combined))
+            and (relevance >= 0.40 or nli["entailment"] >= 0.30)
+        )
 
         allow_nli_contradiction = tier in ("fact_checker", "scientific_authority", "established_news") or has_debunk_cue
 
@@ -315,7 +340,7 @@ def evaluate_claim_against_evidence(claim_text: str, evidence_items: List[Dict[s
             if has_debunk_cue and tier in ("fact_checker", "scientific_authority", "established_news"):
                 fact_check_false_hits += 1
             nli_conf = round(eff, 3)
-        elif has_confirm_cue or (nli["entailment"] > nli["contradiction"] + 0.15 and nli["entailment"] > 0.45):
+        elif not alive_death_conflict and (has_confirm_cue or (nli["entailment"] > nli["contradiction"] + 0.15 and nli["entailment"] > 0.45)):
             stance = "supporting"
             eff = max(nli["entailment"], 0.80 if has_confirm_cue else nli["entailment"])
             support_score += weight * eff
