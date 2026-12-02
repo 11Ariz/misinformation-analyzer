@@ -1,21 +1,29 @@
 import { useEffect, useState } from 'react'
 import { FileText, Download, Plus } from 'lucide-react'
 import api from '../../services/api'
+import { BlurText, GradientText, SpotlightCard, AnimatedList, StarBorder, AnimatedContent, Magnet } from '../../components/reactbits'
 import toast from 'react-hot-toast'
 
 export default function ReportsPage() {
   const [claimId, setClaimId] = useState('')
+  const [claims, setClaims] = useState<any[]>([])
   const [format, setFormat] = useState('pdf')
   const [generating, setGenerating] = useState(false)
   const [reports, setReports] = useState<any[]>([])
 
   useEffect(() => {
-    api.get('/reports').then(r => setReports(r.data)).catch(() => {})
+    Promise.all([api.get('/reports'), api.get('/claims?limit=50')])
+      .then(([r, c]) => {
+        setReports(r.data || [])
+        setClaims(c.data || [])
+        if (c.data?.length > 0) setClaimId(c.data[0].claim_id)
+      })
+      .catch(() => {})
   }, [])
 
   async function generate() {
     if (!claimId) {
-      toast.error('Enter a claim ID')
+      toast.error('Select a claim')
       return
     }
     setGenerating(true)
@@ -44,55 +52,88 @@ export default function ReportsPage() {
   }
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">Reports</h1>
-        <p className="text-sm mt-1" style={{ color: '#94A3B8' }}>Generate and download investigation reports (PDF, CSV, JSON)</p>
-      </div>
-      <div className="card space-y-4">
-        <h2 className="font-semibold">Generate New Report</h2>
-        <div className="flex gap-3">
-          <input
-            value={claimId}
-            onChange={e => setClaimId(e.target.value)}
-            placeholder="Claim ID (UUID)"
-            className="flex-1 px-4 py-2.5 rounded-lg text-sm outline-none"
-            style={{ background: '#0B1120', border: '1px solid rgba(56,189,248,0.2)', color: '#F8FAFC' }}
-          />
-          <select
-            value={format}
-            onChange={e => setFormat(e.target.value)}
-            className="px-4 py-2.5 rounded-lg text-sm outline-none"
-            style={{ background: '#0B1120', border: '1px solid rgba(56,189,248,0.2)', color: '#F8FAFC' }}
-          >
-            <option value="pdf">PDF</option>
-            <option value="json">JSON</option>
-            <option value="csv">CSV</option>
-          </select>
-          <button onClick={generate} disabled={generating} className="btn-primary flex items-center gap-2 px-5">
-            <Plus size={16} /> {generating ? 'Generating...' : 'Generate'}
-          </button>
+    <div className="max-w-4xl mx-auto space-y-6">
+      <AnimatedContent>
+        <div>
+          <h1 className="font-display text-2xl md:text-3xl font-extrabold text-white">
+            <BlurText text="Investigation" as="span" />{' '}
+            <GradientText>Reports</GradientText>
+          </h1>
+          <p className="text-sm mt-1 text-slate-400">
+            Generate and download formatted investigation reports (PDF, CSV, JSON)
+          </p>
         </div>
-      </div>
+      </AnimatedContent>
+
+      <AnimatedContent delay={0.08}>
+        <SpotlightCard className="space-y-4">
+          <h2 className="font-display font-semibold text-white">Generate New Report</h2>
+          <div className="flex flex-col sm:flex-row gap-3">
+            <select
+              value={claimId}
+              onChange={e => setClaimId(e.target.value)}
+              className="input-dark flex-1 px-3.5 py-2.5 text-sm"
+            >
+              {claims.length === 0 ? (
+                <option value="">No claims available yet</option>
+              ) : (
+                claims.map((c: any) => (
+                  <option key={c.claim_id} value={c.claim_id}>
+                    {c.claim_text.length > 75 ? `${c.claim_text.slice(0, 75)}...` : c.claim_text} ({c.verification_status.replace(/_/g, ' ')})
+                  </option>
+                ))
+              )}
+            </select>
+            <select
+              value={format}
+              onChange={e => setFormat(e.target.value)}
+              className="input-dark px-4 py-2.5 text-sm"
+            >
+              <option value="pdf">PDF</option>
+              <option value="json">JSON</option>
+              <option value="csv">CSV</option>
+            </select>
+            <Magnet>
+              <StarBorder color="#EC4899">
+                <button onClick={generate} disabled={generating} className="btn-primary flex items-center justify-center gap-2 px-5 py-2.5">
+                  <Plus size={16} /> {generating ? 'Generating...' : 'Generate'}
+                </button>
+              </StarBorder>
+            </Magnet>
+          </div>
+        </SpotlightCard>
+      </AnimatedContent>
+
       {reports.length > 0 && (
-        <div className="space-y-3">
-          {reports.map(r => (
-            <div key={r.report_id} className="card flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <FileText size={20} style={{ color: '#38BDF8' }} />
-                <div>
-                  <div className="text-sm font-medium">{r.report_id.slice(0, 16)}...</div>
-                  <div className="text-xs" style={{ color: '#94A3B8' }}>
-                    {r.format.toUpperCase()} · {new Date(r.created_at).toLocaleString()}
+        <AnimatedList
+          items={reports}
+          keyExtractor={(r: any) => r.report_id}
+          renderItem={(r: any) => (
+            <SpotlightCard className="p-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2.5 rounded-xl bg-pink-500/15 border border-pink-400/25">
+                    <FileText size={18} className="text-pink-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-mono font-medium text-white truncate">
+                      RPT-{String(r.report_id).slice(0, 8).toUpperCase()}
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      {String(r.format || 'pdf').toUpperCase()} · {new Date(r.created_at).toLocaleString()}
+                    </div>
                   </div>
                 </div>
+                <button
+                  onClick={() => download(r.report_id, r.format)}
+                  className="btn-outline flex items-center gap-2 text-xs px-4 py-2"
+                >
+                  <Download size={14} /> Download
+                </button>
               </div>
-              <button onClick={() => download(r.report_id, r.format)} className="btn-outline flex items-center gap-2 text-sm px-4 py-2">
-                <Download size={16} /> Download
-              </button>
-            </div>
-          ))}
-        </div>
+            </SpotlightCard>
+          )}
+        />
       )}
     </div>
   )

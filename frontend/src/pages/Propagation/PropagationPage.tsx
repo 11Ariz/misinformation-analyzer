@@ -3,13 +3,14 @@ import { Filter, ZoomIn, ZoomOut } from 'lucide-react'
 import CytoscapeComponent from 'react-cytoscapejs'
 import api from '../../services/api'
 import LoadingSpinner from '../../components/common/LoadingSpinner'
+import { BlurText, GradientText, SpotlightCard, CountUp, AnimatedContent } from '../../components/reactbits'
 
 const NODE_COLORS: Record<string, string> = {
-  source: '#38BDF8',
-  claim: '#6366F1',
-  topic: '#22C55E',
+  source: '#EC4899',
+  claim: '#A855F7',
+  topic: '#10B981',
   account: '#F59E0B',
-  node: '#94A3B8',
+  node: '#9CA3AF',
 }
 
 export default function PropagationPage() {
@@ -40,7 +41,7 @@ export default function PropagationPage() {
 
   function buildElements(data: any) {
     const nodes = (data.nodes || []).map((n: any) => ({
-      data: { id: n.id, label: n.label || n.id, type: n.type || 'node', color: NODE_COLORS[n.type] || '#94A3B8' },
+      data: { id: n.id, label: n.label || n.id, type: n.type || 'node', color: NODE_COLORS[n.type] || '#9CA3AF' },
     }))
     const edges = (data.edges || []).map((e: any, i: number) => ({
       data: { id: `e${i}`, source: e.source, target: e.target, label: e.type },
@@ -49,44 +50,50 @@ export default function PropagationPage() {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Propagation & Evidence Network</h1>
-          <p className="text-sm mt-1" style={{ color: '#94A3B8' }}>Interactive graph of claims, sources, topics, and centrality metrics</p>
+    <div className="space-y-5">
+      <AnimatedContent>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display text-2xl md:text-3xl font-extrabold text-white">
+              <BlurText text="Propagation &" as="span" />{' '}
+              <GradientText>Evidence Network</GradientText>
+            </h1>
+            <p className="text-sm mt-1 text-slate-400">
+              Interactive graph of claims, sources, topics, and centrality metrics
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedClaim}
+              onChange={e => setSelectedClaim(e.target.value)}
+              className="input-dark px-3 py-2 text-sm max-w-xs"
+            >
+              <option value="all">All Claims & Sources</option>
+              {claims.map(c => (
+                <option key={c.claim_id} value={c.claim_id}>
+                  {c.claim_text.slice(0, 45)}...
+                </option>
+              ))}
+            </select>
+            <button onClick={() => cyRef.current?.zoom(cyRef.current.zoom() * 1.2)} className="btn-outline p-2" title="Zoom In">
+              <ZoomIn size={18} />
+            </button>
+            <button onClick={() => cyRef.current?.zoom(cyRef.current.zoom() * 0.8)} className="btn-outline p-2" title="Zoom Out">
+              <ZoomOut size={18} />
+            </button>
+            <button onClick={() => cyRef.current?.fit()} className="btn-outline flex items-center gap-2 px-4 py-2 text-sm">
+              <Filter size={16} /> Fit
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <select
-            value={selectedClaim}
-            onChange={e => setSelectedClaim(e.target.value)}
-            className="px-3 py-2 rounded-lg text-sm outline-none max-w-xs"
-            style={{ background: '#151F32', border: '1px solid rgba(56,189,248,0.2)', color: '#F8FAFC' }}
-          >
-            <option value="all">All Claims & Sources</option>
-            {claims.map(c => (
-              <option key={c.claim_id} value={c.claim_id}>
-                {c.claim_text.slice(0, 45)}...
-              </option>
-            ))}
-          </select>
-          <button onClick={() => cyRef.current?.zoom(cyRef.current.zoom() * 1.2)} className="btn-outline p-2" title="Zoom In">
-            <ZoomIn size={18} />
-          </button>
-          <button onClick={() => cyRef.current?.zoom(cyRef.current.zoom() * 0.8)} className="btn-outline p-2" title="Zoom Out">
-            <ZoomOut size={18} />
-          </button>
-          <button onClick={() => cyRef.current?.fit()} className="btn-outline flex items-center gap-2 px-4 py-2 text-sm">
-            <Filter size={16} /> Fit
-          </button>
-        </div>
-      </div>
+      </AnimatedContent>
 
       <div className="grid grid-cols-1 xl:grid-cols-4 gap-4">
-        <div className="xl:col-span-3 card p-0 overflow-hidden" style={{ height: '65vh' }}>
+        <SpotlightCard className="xl:col-span-3 p-0 overflow-hidden" style={{ height: '65vh' }}>
           {loading ? (
             <LoadingSpinner />
           ) : elements.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-sm" style={{ color: '#94A3B8' }}>
+            <div className="flex items-center justify-center h-full text-sm text-slate-400">
               Analyze claims to populate the real knowledge & evidence network graph.
             </div>
           ) : (
@@ -114,8 +121,8 @@ export default function PropagationPage() {
                 {
                   selector: 'edge',
                   style: {
-                    'line-color': 'rgba(56,189,248,0.35)',
-                    'target-arrow-color': '#38BDF8',
+                    'line-color': 'rgba(168,85,247,0.40)',
+                    'target-arrow-color': '#EC4899',
                     'target-arrow-shape': 'triangle',
                     'curve-style': 'bezier',
                     width: 1.5,
@@ -123,46 +130,55 @@ export default function PropagationPage() {
                 },
                 {
                   selector: ':selected',
-                  style: { 'border-color': '#38BDF8', 'border-width': 3 },
+                  style: { 'border-color': '#EC4899', 'border-width': 3 },
                 },
               ]}
             />
           )}
-        </div>
+        </SpotlightCard>
 
         <div className="space-y-4">
-          <div className="card">
-            <h3 className="font-semibold mb-3 text-sm">Node Types</h3>
+          <SpotlightCard className="p-5">
+            <h3 className="font-display font-semibold mb-3 text-sm text-white">Node Types</h3>
             {Object.entries(NODE_COLORS).map(([type, color]) => (
-              <div key={type} className="flex items-center gap-2 mb-2">
-                <div className="w-3 h-3 rounded-full" style={{ background: color }} />
-                <span className="text-xs capitalize" style={{ color: '#94A3B8' }}>{type}</span>
+              <div key={type} className="flex items-center gap-2.5 mb-2">
+                <div className="w-3 h-3 rounded-full" style={{ background: color, boxShadow: `0 0 8px ${color}` }} />
+                <span className="text-xs capitalize text-slate-300">{type}</span>
               </div>
             ))}
-          </div>
+          </SpotlightCard>
 
-          <div className="card">
-            <h3 className="font-semibold mb-3 text-sm">NetworkX Metrics</h3>
+          <SpotlightCard className="p-5">
+            <h3 className="font-display font-semibold mb-3 text-sm text-white">Graph Metrics</h3>
             <div className="space-y-2 text-sm">
-              <div className="flex justify-between"><span style={{ color: '#94A3B8' }}>Nodes</span><span>{metrics?.node_count ?? 0}</span></div>
-              <div className="flex justify-between"><span style={{ color: '#94A3B8' }}>Edges</span><span>{metrics?.edge_count ?? 0}</span></div>
-              <div className="flex justify-between"><span style={{ color: '#94A3B8' }}>Density</span><span>{metrics?.density ?? 0}</span></div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Nodes</span>
+                <span className="font-mono font-semibold text-pink-400"><CountUp to={Number(metrics?.node_count ?? 0)} /></span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Edges</span>
+                <span className="font-mono font-semibold text-purple-400"><CountUp to={Number(metrics?.edge_count ?? 0)} /></span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Density</span>
+                <span className="font-mono font-semibold text-slate-200">{metrics?.density ?? 0}</span>
+              </div>
             </div>
             {(metrics?.top_pagerank_nodes || []).length > 0 && (
-              <div className="mt-3 pt-3 border-t" style={{ borderColor: 'rgba(56,189,248,0.1)' }}>
-                <div className="text-xs font-medium mb-2" style={{ color: '#38BDF8' }}>Top PageRank Nodes</div>
+              <div className="mt-3 pt-3 border-t border-purple-400/15">
+                <div className="text-xs font-semibold mb-2 text-pink-400">Top PageRank Nodes</div>
                 {metrics.top_pagerank_nodes.slice(0, 4).map(([node, score]: [string, number]) => (
                   <div key={node} className="flex justify-between text-xs mb-1">
-                    <span className="truncate mr-2" style={{ color: '#94A3B8' }}>{node}</span>
-                    <span>{score}</span>
+                    <span className="truncate mr-2 text-slate-400">{node}</span>
+                    <span className="font-mono text-slate-200">{score}</span>
                   </div>
                 ))}
               </div>
             )}
-            <div className="mt-3 pt-3 border-t text-xs" style={{ borderColor: 'rgba(56,189,248,0.1)', color: '#94A3B8' }}>
+            <div className="mt-3 pt-3 border-t border-purple-400/10 text-xs text-slate-400">
               Note: Graph centrality does not imply intent or malicious activity.
             </div>
-          </div>
+          </SpotlightCard>
         </div>
       </div>
     </div>
