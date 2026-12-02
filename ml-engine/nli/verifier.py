@@ -61,8 +61,25 @@ def _load_nli():
         return None, None
 
 
+_working_gemini_model: str | None = None
+_working_groq_model: str | None = None
+
+GEMINI_CANDIDATE_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+)
+GROQ_CANDIDATE_MODELS = (
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "llama-3.1-8b-instant",
+)
+
+
 def _cloud_api_nli(premise: str, hypothesis: str) -> Dict[str, Any] | None:
     """Optional zero-RAM cloud NLI via Gemini or Groq free APIs if key is configured."""
+    global _working_gemini_model, _working_groq_model
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if not gemini_key and not groq_key:
@@ -77,7 +94,12 @@ def _cloud_api_nli(premise: str, hypothesis: str) -> Dict[str, Any] | None:
     )
     try:
         if gemini_key:
-            for model_id in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            candidates = (
+                (_working_gemini_model,) + tuple(m for m in GEMINI_CANDIDATE_MODELS if m != _working_gemini_model)
+                if _working_gemini_model
+                else GEMINI_CANDIDATE_MODELS
+            )
+            for model_id in candidates:
                 try:
                     r = httpx.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={gemini_key}",
@@ -88,6 +110,7 @@ def _cloud_api_nli(premise: str, hypothesis: str) -> Dict[str, Any] | None:
                         txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
                         m = re.search(r"\{.*\}", txt, re.DOTALL)
                         if m:
+                            _working_gemini_model = model_id
                             data = json.loads(m.group(0))
                             lbl = data.get("label", "neutral")
                             conf = float(data.get("confidence", 0.7))
@@ -103,28 +126,38 @@ def _cloud_api_nli(premise: str, hypothesis: str) -> Dict[str, Any] | None:
                 except Exception as exc:
                     logger.warning("Gemini NLI (%s) failed: %s", model_id, exc)
         if groq_key:
-            r = httpx.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_key}"},
-                json={"model": "llama-3.1-8b-instant", "messages": [{"role": "user", "content": prompt}], "temperature": 0.0},
-                timeout=8.0,
+            candidates = (
+                (_working_groq_model,) + tuple(m for m in GROQ_CANDIDATE_MODELS if m != _working_groq_model)
+                if _working_groq_model
+                else GROQ_CANDIDATE_MODELS
             )
-            if r.status_code == 200:
-                txt = r.json()["choices"][0]["message"]["content"]
-                m = re.search(r"\{.*\}", txt, re.DOTALL)
-                if m:
-                    data = json.loads(m.group(0))
-                    lbl = data.get("label", "neutral")
-                    conf = float(data.get("confidence", 0.7))
-                    return {
-                        "entailment": conf if lbl == "entailment" else 0.05,
-                        "contradiction": conf if lbl == "contradiction" else 0.05,
-                        "neutral": conf if lbl == "neutral" else 0.1,
-                        "label": lbl,
-                        "available": True,
-                    }
-            else:
-                logger.warning("Groq NLI returned %s", r.status_code)
+            for model_id in candidates:
+                try:
+                    r = httpx.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {groq_key}"},
+                        json={"model": model_id, "messages": [{"role": "user", "content": prompt}], "temperature": 0.0},
+                        timeout=8.0,
+                    )
+                    if r.status_code == 200:
+                        txt = r.json()["choices"][0]["message"]["content"]
+                        m = re.search(r"\{.*\}", txt, re.DOTALL)
+                        if m:
+                            _working_groq_model = model_id
+                            data = json.loads(m.group(0))
+                            lbl = data.get("label", "neutral")
+                            conf = float(data.get("confidence", 0.7))
+                            return {
+                                "entailment": conf if lbl == "entailment" else 0.05,
+                                "contradiction": conf if lbl == "contradiction" else 0.05,
+                                "neutral": conf if lbl == "neutral" else 0.1,
+                                "label": lbl,
+                                "available": True,
+                            }
+                    else:
+                        logger.warning("Groq NLI (%s) returned %s", model_id, r.status_code)
+                except Exception as exc:
+                    logger.warning("Groq NLI (%s) failed: %s", model_id, exc)
     except Exception as exc:
         logger.warning("Cloud NLI error: %s", exc)
     return None
