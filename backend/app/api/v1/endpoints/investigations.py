@@ -52,10 +52,19 @@ async def list_investigations(
     current_user: User = Depends(get_current_active_user),
 ):
     invs = db.query(Investigation).order_by(Investigation.created_at.desc()).offset(skip).limit(limit).all()
+    claim_ids = list({i.claim_id for i in invs if i.claim_id})
+    claims_by_id = {}
+    if claim_ids:
+        claims = db.query(Claim).filter(Claim.claim_id.in_(claim_ids)).all()
+        claims_by_id = {c.claim_id: c for c in claims}
     return [
         {
             "investigation_id": str(i.investigation_id),
+            "case_code": f"CASE-{str(i.investigation_id)[:6].upper()}",
             "claim_id": str(i.claim_id),
+            "claim_text": claims_by_id[i.claim_id].claim_text if i.claim_id in claims_by_id else "Unavailable Claim",
+            "verification_status": claims_by_id[i.claim_id].verification_status if i.claim_id in claims_by_id else "unknown",
+            "source_platform": claims_by_id[i.claim_id].source_platform if i.claim_id in claims_by_id else None,
             "status": i.status,
             "priority": i.priority,
             "notes": i.notes,
@@ -75,9 +84,13 @@ async def get_investigation(
     inv = db.query(Investigation).filter(Investigation.investigation_id == iid).first()
     if not inv:
         raise HTTPException(status_code=404, detail="Investigation not found")
+    claim = db.query(Claim).filter(Claim.claim_id == inv.claim_id).first()
     return {
         "investigation_id": str(inv.investigation_id),
+        "case_code": f"CASE-{str(inv.investigation_id)[:6].upper()}",
         "claim_id": str(inv.claim_id),
+        "claim_text": claim.claim_text if claim else "Unavailable Claim",
+        "verification_status": claim.verification_status if claim else "unknown",
         "status": inv.status,
         "priority": inv.priority,
         "notes": inv.notes,

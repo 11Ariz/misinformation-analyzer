@@ -77,26 +77,32 @@ def _cloud_api_nli(premise: str, hypothesis: str) -> Dict[str, Any] | None:
     )
     try:
         if gemini_key:
-            r = httpx.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
-                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.0}},
-                timeout=8.0,
-            )
-            if r.status_code == 200:
-                txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                m = re.search(r"\{.*\}", txt, re.DOTALL)
-                if m:
-                    data = json.loads(m.group(0))
-                    lbl = data.get("label", "neutral")
-                    conf = float(data.get("confidence", 0.7))
-                    return {
-                        "entailment": conf if lbl == "entailment" else 0.05,
-                        "contradiction": conf if lbl == "contradiction" else 0.05,
-                        "neutral": conf if lbl == "neutral" else 0.1,
-                        "label": lbl,
-                        "available": True,
-                    }
-        elif groq_key:
+            for model_id in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                try:
+                    r = httpx.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={gemini_key}",
+                        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.0}},
+                        timeout=8.0,
+                    )
+                    if r.status_code == 200:
+                        txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        m = re.search(r"\{.*\}", txt, re.DOTALL)
+                        if m:
+                            data = json.loads(m.group(0))
+                            lbl = data.get("label", "neutral")
+                            conf = float(data.get("confidence", 0.7))
+                            return {
+                                "entailment": conf if lbl == "entailment" else 0.05,
+                                "contradiction": conf if lbl == "contradiction" else 0.05,
+                                "neutral": conf if lbl == "neutral" else 0.1,
+                                "label": lbl,
+                                "available": True,
+                            }
+                    else:
+                        logger.warning("Gemini NLI (%s) returned %s", model_id, r.status_code)
+                except Exception as exc:
+                    logger.warning("Gemini NLI (%s) failed: %s", model_id, exc)
+        if groq_key:
             r = httpx.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {groq_key}"},
@@ -117,14 +123,16 @@ def _cloud_api_nli(premise: str, hypothesis: str) -> Dict[str, Any] | None:
                         "label": lbl,
                         "available": True,
                     }
-    except Exception:
-        pass
+            else:
+                logger.warning("Groq NLI returned %s", r.status_code)
+    except Exception as exc:
+        logger.warning("Cloud NLI error: %s", exc)
     return None
 
 
 def _lexical_nli_fallback(premise: str, hypothesis: str, overlap: float, tier: str) -> Dict[str, Any]:
     """
-    Lightweight zero-dependency stance fallback for 512MB RAM deployments without PyTorch.
+    Lightweight zero-dependency stance fallback for serverless/512MB deployments without PyTorch.
     Combines proposition overlap, negation polarity alignment, and authoritative source cues.
     """
     claim_neg = bool(NEGATION_WORDS.search(hypothesis))
@@ -138,8 +146,12 @@ def _lexical_nli_fallback(premise: str, hypothesis: str, overlap: float, tier: s
     if tier in ("fact_checker", "scientific_authority", "established_news") and overlap >= 0.45:
         if not claim_neg and prem_neg:
             return {"entailment": 0.10, "neutral": 0.25, "contradiction": 0.65, "label": "contradiction", "available": True}
-        if claim_neg == prem_neg and overlap >= 0.55:
-            return {"entailment": 0.72, "neutral": 0.20, "contradiction": 0.08, "label": "entailment", "available": True}
+        if claim_neg == prem_neg:
+            ent = 0.78 if overlap >= 0.65 else 0.68
+            return {"entailment": ent, "neutral": round(1.0 - ent - 0.08, 2), "contradiction": 0.08, "label": "entailment", "available": True}
+
+    if tier == "web" and overlap >= 0.60 and claim_neg == prem_neg:
+        return {"entailment": 0.58, "neutral": 0.32, "contradiction": 0.10, "label": "entailment", "available": True}
 
     return {"entailment": 0.20, "neutral": 0.65, "contradiction": 0.15, "label": "neutral", "available": False}
 
@@ -185,10 +197,32 @@ def score_evidence_pair(premise: str, hypothesis: str, overlap: float = 0.0, tie
     }
 
 
+_SYNONYM_GROUPS = {
+    "died": "die", "dies": "die", "dead": "die", "death": "die", "passed": "die", "passing": "die", "obituary": "die",
+    "cured": "cure", "cures": "cure", "curing": "cure", "heals": "cure", "treats": "cure",
+    "caused": "cause", "causes": "cause", "causing": "cause",
+    "won": "win", "wins": "win", "winning": "win", "victory": "win",
+    "elected": "elect", "elects": "elect", "election": "elect",
+    "banned": "ban", "bans": "ban", "banning": "ban",
+    "launched": "launch", "launches": "launch", "launching": "launch",
+    "confirmed": "confirm", "confirms": "confirm",
+    "orbits": "orbit", "orbited": "orbit", "orbiting": "orbit",
+}
+
+
+def _normalize_token(w: str) -> str:
+    w = _SYNONYM_GROUPS.get(w, w)
+    if len(w) >= 6:
+        for suf in ("ing", "ed", "es", "ly", "s"):
+            if w.endswith(suf) and len(w) - len(suf) >= 4:
+                return w[: -len(suf)]
+    return w
+
+
 def _content_word_overlap(claim_text: str, evidence_text: str) -> float:
     stops = {"the", "a", "an", "in", "on", "at", "to", "for", "of", "and", "or", "is", "are", "was", "were", "my", "his", "her"}
-    c_words = {w for w in re.findall(r"\b[a-zA-Z0-9]{3,}\b", claim_text.lower()) if w not in stops}
-    e_words = {w for w in re.findall(r"\b[a-zA-Z0-9]{3,}\b", evidence_text.lower()) if w not in stops}
+    c_words = {_normalize_token(w) for w in re.findall(r"\b[a-zA-Z0-9]{3,}\b", claim_text.lower()) if w not in stops}
+    e_words = {_normalize_token(w) for w in re.findall(r"\b[a-zA-Z0-9]{3,}\b", evidence_text.lower()) if w not in stops}
     if not c_words:
         return 0.0
     return len(c_words & e_words) / len(c_words)

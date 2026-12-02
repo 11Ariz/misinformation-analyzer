@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Search, Link as LinkIcon, Upload, AlertCircle, Clock, ExternalLink, CheckCircle2, XCircle, MinusCircle, GitCompare } from 'lucide-react'
 import api, { getErrorMessage } from '../../services/api'
 import toast from 'react-hot-toast'
@@ -12,6 +13,7 @@ const TIER_LABELS: Record<string, { label: string; color: string }> = {
 }
 
 export default function ClaimAnalysisPage() {
+  const [searchParams] = useSearchParams()
   const [claimText, setClaimText] = useState('')
   const [sourceUrl, setSourceUrl] = useState('')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
@@ -22,6 +24,18 @@ export default function ClaimAnalysisPage() {
   useEffect(() => {
     api.get('/claims?limit=8').then(r => setRecentClaims(r.data)).catch(() => {})
   }, [])
+
+  useEffect(() => {
+    const cid = searchParams.get('claimId')
+    const q = searchParams.get('q')
+    if (cid) {
+      api.get(`/claims/${cid}/analysis`)
+        .then(r => setResult(r.data))
+        .catch(() => toast.error('Analysis not found for that claim'))
+    } else if (q) {
+      setClaimText(q)
+    }
+  }, [searchParams])
 
   async function pollAnalysis(claimId: string) {
     let attempts = 0
